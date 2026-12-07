@@ -13,6 +13,7 @@ Each message then goes to the phone (FCM push) and the email (EmailJS) when avai
 Started by app.py with start_listeners(), or run directly with: py notification.py
 """
 
+import json
 import logging
 import os
 import time
@@ -58,9 +59,23 @@ if _missing:
 if EMAILJS_TEMPLATE_ID and not EMAILJS_TEMPLATE_ID.startswith("template_"):
     log.warning("EMAILJS_TEMPLATE_ID should start with 'template_'. Check your .env.")
 
+
+def load_service_account():
+    """Returns the Firebase key as a dictionary, from .env first, then from the file."""
+    raw = env("FIREBASE_SERVICE_ACCOUNT_JSON")
+    if raw:
+        return json.loads(raw)
+    if SERVICE_ACCOUNT.exists():
+        return json.loads(SERVICE_ACCOUNT.read_text(encoding="utf-8"))
+    raise RuntimeError(
+        "Firebase key not found. Set FIREBASE_SERVICE_ACCOUNT_JSON in .env "
+        "or put serviceAccount.json in the automation folder."
+    )
+
+
 # Initialize Firebase only once per process, so daily_post and notification can share it.
 if not firebase_admin._apps:
-    firebase_admin.initialize_app(credentials.Certificate(str(SERVICE_ACCOUNT)))
+    firebase_admin.initialize_app(credentials.Certificate(load_service_account()))
 db = firestore.client()
 
 
