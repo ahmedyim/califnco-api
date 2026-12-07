@@ -17,6 +17,8 @@ Schedule settings (automation/.env):
     SCHEDULE_EVERY_DAYS=
     SCHEDULE_CRON=0 9 * * 1-5            (cron)
 
+    RUN_TOKEN=...                        (secret; required to call /run-now)
+
 Run from the automation folder (do not use --reload, it starts two copies):
     uvicorn app:app --port 8000
 """
@@ -26,26 +28,28 @@ import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
-
-from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.interval import IntervalTrigger
-from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException
-
-
 from pathlib import Path
+from typing import Optional
 
-import daily_post
-import notification
+from dotenv import load_dotenv
 
-load_dotenv(Path(__file__).resolve().parent / ".env")
+# Load .env before the other modules read their settings from it.
+load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
+
+from apscheduler.schedulers.background import BackgroundScheduler  # noqa: E402
+from apscheduler.triggers.cron import CronTrigger  # noqa: E402
+from apscheduler.triggers.interval import IntervalTrigger  # noqa: E402
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException  # noqa: E402
+
+import daily_post  # noqa: E402
+import notification  # noqa: E402
 
 log = logging.getLogger("app")
 
 POST_JOB_ID = "daily_post"
 SCHEDULE_MODE = os.getenv("SCHEDULE_MODE", "daily").strip().lower()
-SCHEDULE_TZ = os.getenv("SCHEDULE_TZ", "Asia/Kolkata").strip()
+SCHEDULE_TZ = os.getenv("SCHEDULE_TZ", "Africa/Nairobi").strip()
+RUN_TOKEN = os.getenv("RUN_TOKEN", "").strip()
 
 scheduler = BackgroundScheduler(timezone=SCHEDULE_TZ)
 
@@ -89,7 +93,6 @@ def build_post_trigger():
     # daily (default)
     hh, mm = os.getenv("SCHEDULE_TIME", "09:00").strip().split(":")
     return CronTrigger(hour=int(hh), minute=int(mm), timezone=SCHEDULE_TZ)
-
 
 
 def _now():
@@ -143,7 +146,7 @@ async def lifespan(app: FastAPI):
         id=POST_JOB_ID,
         replace_existing=True,
         max_instances=1,          # never two copies of the job at once
-        coalesce=True,            # missed runs (PC asleep) run once, not many times
+        coalesce=True,            # missed runs (server asleep) run once, not many times
         misfire_grace_time=3600,  # still run if the service is up within 1 hour late
     )
     scheduler.start()
@@ -188,13 +191,21 @@ def status():
 
 
 @app.post("/run-now", status_code=202)
-def run_now(background: BackgroundTasks):
+def run_now(
+    background: BackgroundTasks,
+    x_run_token: Optional[str] = Header(default=None),
+):
     """Starts the product post in the background and replies right away.
 
     The post takes several minutes (1-minute gaps between products), so the
     request does not wait for it. Check progress with GET /status.
+    Send the RUN_TOKEN value in the X-Run-Token header.
     Keep DRY_RUN=1 while testing.
     """
+    if not RUN_TOKEN:
+        raise HTTPException(status_code=503, detail="RUN_TOKEN is not set on the server.")
+    if x_run_token != RUN_TOKEN:
+        raise HTTPException(status_code=401, detail="Wrong or missing token.")
     if post_lock.locked():
         raise HTTPException(status_code=409, detail="A post is already running.")
 
@@ -204,4 +215,3 @@ def run_now(background: BackgroundTasks):
         "dry_run": daily_post.DRY_RUN,
         "check_progress": "/status",
     }
-
